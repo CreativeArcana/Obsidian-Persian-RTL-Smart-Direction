@@ -12,7 +12,8 @@ This plugin automatically detects Persian/Arabic content and adjusts the text di
 - **Full Support:** Works in Reading View, Live Preview, and Source Mode.
 - **Code Comments:** Properly handles RTL in code comments while keeping syntax intact.
 - **English Phrases:** Keeps consecutive English words in one LTR span within Persian sentences.
-- **Sentence Punctuation:** Keeps sentence periods in RTL reading order and list numbers separate from English phrases.
+- **Punctuation and Quotes:** Keeps sentence punctuation and label separators in RTL reading order. Quotes and brackets stay paired across script changes.
+- **Numbers:** Separates manual list markers such as `2-` and `۳-` from English phrases. Keeps signs with quantities such as `-0.50` and `+1/3`.
 - **Plain Text Blocks:** Applies RTL to Persian content in `text`, `txt`, `plain`, and `plaintext` code fences.
 - **Tables:** Detects each cell independently in Reading View and Live Preview, including English words at the end of Persian text.
 - **Non-destructive:** Does not modify your underlying Markdown files or metadata.
@@ -28,6 +29,12 @@ Unity و Git را Install کنید.
 // _enemyCount همیشه باید کمتر از 10 تا باشد.
 
 شرط !Enemy را چک کنید.
+
+لایه دوم: Dominance خنثی (`D0`)
+
+2- Today's Visitors به وسط صفحه منتقل شود.
+
+CurrentPAD = آخرین حس بازیکن
 
     Unity را نصب کنید.
 

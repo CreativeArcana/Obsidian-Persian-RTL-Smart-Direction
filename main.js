@@ -34,67 +34,91 @@ function analyzeText(text, markdown = true) {
   return { persianWords, latinWords, rtl: persianWords > 0 };
 }
 
-// A whole English phrase needs ONE isolate: isolating individual words reverses
-// their order in an RTL paragraph. Newlines and table pipes are hard boundaries.
-// Keep bracket pairs together unless they enclose mixed-language text.
-function latinRanges(text, markdown = false) {
-  const ranges = [];
-  // A list marker belongs to the RTL list, not to its first English phrase.
-  // Leave the marker in that RTL context so its dot sits LEFT of the number.
-  let contentFrom = 0;
-  if (markdown) {
-    const prefix = text.match(/^([ \t]*(?:>[ \t]*)*)(?:(\d+[.)])|[-+*])[ \t]+(?:\[[ xX]\][ \t]+)?/);
-    if (prefix) contentFrom = prefix[0].length;
-  }
-  const opening = new Map([['(', ')'], ['[', ']'], ['{', '}']]);
-  const closing = new Set(opening.values());
+// Persian diacritics (including U+0654) belong to their base letter. Digits,
+// decimal separators and percent signs can instead form a signed LTR quantity.
+const RTL_BOUNDARY = /(?:[|\ufffc\u200c-\u200f\u060c\u061b\u061f\u06d4]|(?=\p{Script_Extensions=Arabic})[\p{L}\p{M}])+/gu;
+const LTR_CONTENT = /[\p{Script=Latin}\p{Nd}]/u;
+const LIST_MARKER = /^\s*(?:[-+*]\s+|(?::\s*)?\p{Nd}+(?:[.)]\s+|\s*[-–—](?:\s+|(?=\p{L}))))(?:\[[ xX]\]\s+)?/u;
+const MARKDOWN_PREFIX = /^[ \t]*(?:>[ \t]*)*(?:#{1,6}[ \t]+|\[![\w-]+\][+-]?[ \t]*)?/;
+const SEPARATOR = /[\s:=,;…]/;
+const SIGN = /[+−–—-]/;
+const OPEN = new Map([['(', ')'], ['[', ']'], ['{', '}'], ['«', '»'], ['“', '”'], ['‘', '’'], ['"', '"'], ["'", "'"]]);
+const CLOSE = new Set(OPEN.values());
+
+// Match on the full line before splitting scripts. In "پرامپت PAD" "Prompt RTL"
+// the two middle quotes belong to different pairs despite sharing an LTR run.
+function pairedDelimiters(line) {
   const stack = [];
   const pairs = new Map();
-  for (let index = 0; index < text.length; index++) {
-    const character = text[index];
-    if (opening.has(character)) stack.push({ index, close: opening.get(character) });
-    else if (closing.has(character) && stack.at(-1)?.close === character) {
-      const start = stack.pop().index;
-      pairs.set(start, index);
-      pairs.set(index, start);
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (!OPEN.has(ch) && !CLOSE.has(ch)) continue;
+    if ((ch === "'" || ch === '’') && LTR_CONTENT.test(line[i - 1] || '') && LTR_CONTENT.test(line[i + 1] || '')) continue;
+    // An unmatched delimiter, or one whose partner lies outside this run,
+    // stays in RTL. A complete pair is consumed from its opening position.
+    pairs.set(i, -1);
+    if (stack.at(-1)?.close === ch) {
+      const { index } = stack.pop();
+      pairs.set(index, i);
+    } else if (OPEN.has(ch)) {
+      stack.push({ index: i, close: OPEN.get(ch) });
     }
   }
-  const tokens = /[^\r\n|\ufffc\p{Script=Arabic}\u200c\u200d\u060c\u061b\u061f\u06d4]+/gu;
-  for (const token of text.matchAll(tokens)) {
-    if (!LATIN_SCRIPT.test(token[0])) continue;
-    const end = token.index + token[0].length;
-    let from = Math.max(token.index, contentFrom);
-    function flush(to) {
-      const phrase = text.slice(from, to);
-      // Sentence periods stay in the surrounding RTL context. Dots within
-      // filenames, URLs, decimals and identifiers remain part of the LTR run.
-      const stops = /\.(?=\s|$|[`*_]+(?:\s|$))/g;
-      let start = 0;
-      function add(end) {
-        const part = phrase.slice(start, end);
-        const trimmed = part.trim();
-        if (LATIN_SCRIPT.test(trimmed)) {
-          const offset = from + start + part.indexOf(trimmed);
-          ranges.push({ from: offset, to: offset + trimmed.length });
-        }
+  return pairs;
+}
+
+// Keep consecutive English words together. Neutral separators between scripts
+// follow the RTL sentence, while punctuation inside an expression stays LTR.
+function latinRanges(text, markdown = false) {
+  const ranges = [];
+  function collect(run, offset, pairs, column) {
+    if (!LTR_CONTENT.test(run)) return;
+    let start = 0;
+    function add(end) {
+      let from = start;
+      let to = end;
+      // Separate spaced operators but keep attached signs, C++, D- and !flag.
+      // In source mode emphasis may hide the actual edge, as in **Label:**.
+      while (from < to) {
+        if (SEPARATOR.test(run[from]) || (SIGN.test(run[from]) && /\s/.test(run[from + 1]))) from++;
+        else if (markdown && run.startsWith('**', from)) from += 2;
+        else break;
       }
-      for (const stop of phrase.matchAll(stops)) {
-        const position = from + stop.index;
-        // A full English bracket pair must not be split across isolates.
-        const enclosed = [...pairs].some(([open, close]) => open >= from && close < to && open < position && position < close);
-        if (!enclosed) { add(stop.index); start = stop.index + 1; }
+      while (to > from) {
+        if (SEPARATOR.test(run[to - 1]) || (SIGN.test(run[to - 1]) && /\s/.test(run[to - 2]))) to--;
+        else if (markdown && run.endsWith('**', to)) to -= 2;
+        else break;
       }
-      add(phrase.length);
+      if (LTR_CONTENT.test(run.slice(from, to))) ranges.push({ from: offset + from, to: offset + to });
     }
-    for (let index = from; index < end; index++) {
-      if (!opening.has(text[index]) && !closing.has(text[index])) continue;
-      const paired = pairs.get(index);
-      if (paired === undefined || paired < token.index || paired >= end) {
-        flush(index);
-        from = index + 1;
+    for (let i = 0; i < run.length; i++) {
+      const close = pairs.get(column + i);
+      if (close >= column && close < column + run.length) { i = close - column; continue; }
+      const period = run[i] === '.' && (!run[i + 1] || /\s/.test(run[i + 1]) || /^[`*_]+(?:\s|$)/.test(run.slice(i + 1)));
+      const step = run[i] === ':' && /^\s*\p{Nd}+\s*$/u.test(run.slice(start, i)) && !/\p{Nd}/u.test(run[i + 1] || '');
+      if (close !== undefined || period || step) {
+        add(i);
+        start = i + 1;
       }
     }
-    flush(end);
+    add(run.length);
+  }
+  for (const line of text.matchAll(/[^\r\n]+/g)) {
+    const raw = line[0];
+    const prefix = markdown ? raw.match(MARKDOWN_PREFIX)[0].length : 0;
+    // Both rendered prose and source can contain manually numbered "2-" lines.
+    const content = prefix + (raw.slice(prefix).match(LIST_MARKER)?.[0].length || 0);
+    const pairs = pairedDelimiters(raw);
+    let from = content;
+    function flush(end) {
+      if (end > from) collect(raw.slice(from, end), line.index + from, pairs, from);
+    }
+    for (const boundary of raw.slice(content).matchAll(RTL_BOUNDARY)) {
+      const end = content + boundary.index;
+      flush(end);
+      from = end + boundary[0].length;
+    }
+    flush(raw.length);
   }
   return ranges;
 }
@@ -211,7 +235,7 @@ function documentDirections(documentText) {
     if (trimmed === '$$') { flush(); mathBlock = !mathBlock; continue; }
     if (mathBlock) continue;
     if (!trimmed || /^(?:[-*_]\s*){3,}$/.test(trimmed)) { flush(); continue; }
-    const list = /^\s*(?:[-+*]|\d+[.)])\s+/.test(text);
+    const list = LIST_MARKER.test(text);
     const quote = /^\s*>/.test(raw);
     const heading = /^\s{0,3}#{1,6}\s/.test(text);
     const table = /^\s*\|/.test(text);
@@ -441,8 +465,12 @@ function createEditorExtension() {
       this.isolates = Decoration.set(isolates, true);
     }
   }, {
-    decorations: value => value.decorations,
-    provide: plugin => EditorView.bidiIsolatedRanges ? EditorView.bidiIsolatedRanges.of(view => view.plugin(plugin)?.isolates || Decoration.none) : [],
+    // Keep an isolate outside Obsidian's inline styling. Otherwise Live Preview
+    // can turn (`D0`) into three independently reordered spans.
+    provide: plugin => [
+      (EditorView.outerDecorations || EditorView.decorations).of(view => view.plugin(plugin)?.decorations || Decoration.none),
+      EditorView.bidiIsolatedRanges ? EditorView.bidiIsolatedRanges.of(view => view.plugin(plugin)?.isolates || Decoration.none) : [],
+    ],
   });
   return [directions, EditorView.perLineTextDirection.of(true), Prec.highest(extension)];
 }

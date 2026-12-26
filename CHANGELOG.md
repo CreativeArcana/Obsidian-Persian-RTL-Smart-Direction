@@ -4,6 +4,17 @@ All notable changes to this plugin will be documented in this file.
 
 ---
 
+## [1.0.4] - 2026-December-26
+
+### Fixed
+- Kept colons and equals signs between Persian text and English labels, including bold labels and headings.
+- Preserved Persian diacritics, paired quotes and parentheses around inline code in mixed text.
+- Separated manual list numbers such as `2-` and `۳-` from English titles.
+- Kept signs with decimal values, fractions and percentages while preserving English formulas and times.
+
+### Added
+- Visual regression checks for punctuation and numbers in Reading View and CodeMirror.
+
 ## [1.0.3] - 2026-November-12
 
 ### Fixed

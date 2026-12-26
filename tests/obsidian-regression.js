@@ -76,6 +76,31 @@
     const word = characterRect(root, root.textContent.lastIndexOf('Unity'));
     assert(dot.width > 0 && dot.left < word.left, 'Terminal period appeared before Unity in RTL reading order');
   }
+  // Measure glyph positions, since correct textContent can still render in the
+  // wrong order. Each fixture lists distinct anchors from left to right.
+  const mixed = [
+    ['### لایه دوم : Dominance خنثی (`D0`)', ['(', 'D0', '0', ')', 'خنثی', 'Dominance', ':', 'دوم']],
+    ['دربارهٔ Projectهای تازه آمده بودند: **Carmack** دربارهٔ Quake III Arena،', ['Quake', 'III', 'Arena', 'Carmack', ':', 'بودند', 'های', 'Project', 'درباره']],
+    ["2- Today's Visitors به وسط صفحه منتقل بشند.", ['وسط', "Today's", 'Visitors', '-', '2']],
+    ['۳- Journal شامل صفحات باشد', ['شامل', 'Journal', '-', '۳']],
+    ['CurrentPAD = آخرین حس بازیکن', ['آخرین', '=', 'CurrentPAD']],
+    ['**SocialTreatment:** احترام', ['احترام', ':', 'SocialTreatment']],
+    ['متن "پرامپت PAD" را بخوان', ['را بخوان', '" را', 'PAD', 'پرامپت', '"پرامپت']],
+    ['نام "پرامپت PAD" "Prompt RTL" است', ['است', '"Prompt', 'Prompt', 'RTL', '" است', '" "', 'PAD', 'پرامپت', '"پرامپت']],
+    ['نام: "Prompt RTL" باشد', ['باشد', '"Prompt', 'Prompt', 'RTL', '" باشد', ':', 'نام']],
+    ['مقدار -0.50 تا +1/3 باشد', ['باشد', '+', '1', '/', '3', 'تا', '-', '0.', '.', '5', 'مقدار']],
+    ['مرحله 2: Unity را نصب کن', ['نصب', 'Unity', ':', '2', 'مرحله']],
+  ];
+  function visualOrder(root, anchors) {
+    let left = -Infinity;
+    for (const anchor of anchors) {
+      const index = root.textContent.indexOf(anchor);
+      assert(index >= 0, 'Missing anchor ' + anchor);
+      const rect = characterRect(root, index);
+      assert(rect.width > 0 && rect.left > left, 'Wrong visual position for ' + anchor + ' in ' + root.textContent);
+      left = rect.left;
+    }
+  }
   try {
     check('Reading View: multiword English phrase, including inline formatting', () => {
       const root = fixture('<p>ویدئو How <em>to cook</em> pizza? را داشتم می‌دیدم.</p>');
@@ -164,6 +189,18 @@
       assert(item.querySelector('.' + LTR_CLASS).textContent === 'this task', 'List content was split');
       letterOrder(item, 'this task');
     });
+    for (const [text, anchors] of mixed) {
+      const root = fixture('');
+      await helpers.MarkdownRenderer.render(app, text, root, '', app.plugins.plugins['persian-rtl-smart-direction']);
+      check('Reading View: ' + text, () => {
+        const before = root.textContent;
+        applyReadingDirections(root);
+        visualOrder(root, anchors);
+        const markup = root.innerHTML;
+        applyReadingDirections(root);
+        assert(root.textContent === before && root.innerHTML === markup, 'Repeated rendering changed content');
+      });
+    }
     const prose = 'پروژهٔ فعلی Vault من است. LLM-Wiki/AGENTS.md و LLM-Wiki/SKILL.md را بخوان. ویکی فارسی است و منابع خام ممکن است هر زبانی باشند. با ابزار همین Agent و بدون API Key جداگانه کار کن. ابتدا Doctor و Status بده.';
     for (const language of ['text', 'txt', 'plaintext', 'js']) {
       const root = fixture('');
@@ -191,6 +228,18 @@
     }
     const source = app.workspace.getLeavesOfType('markdown').find(leaf => leaf.view.editor?.cm)?.view.editor.cm;
     assert(source, 'Open a Markdown editor before running CodeMirror integration checks');
+    const doc = mixed.map(([text]) => text).join('\n');
+    const view = new source.constructor({
+      state: source.state.constructor.create({ doc, extensions: createEditorExtension() }), parent: host,
+    });
+    editors.push(view);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    view.measure();
+    const lines = view.contentDOM.querySelectorAll('.cm-line');
+    mixed.forEach(([text, anchors], index) => check('CodeMirror: ' + text, () => {
+      assert(view.state.doc.toString() === doc, 'Editor source changed');
+      visualOrder(lines[index], anchors);
+    }));
     for (const text of ['ویدئو How to cook pizza? را داشتم می‌دیدم.', 'در مسیر Agent', '| یادداشت | English |\n| --- | --- |\n| در مسیر Agent | hello world |']) {
       const parent = document.createElement('div');
       host.append(parent);
